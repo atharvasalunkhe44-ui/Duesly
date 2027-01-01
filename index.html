@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Follow-up Desk</title>
+<meta name="description" content="Track unpaid invoices and payment promises.">
+<meta name="theme-color" content="#9f1d20">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#fbfaf7;--ink:#20242b;--soft:#5d6470;--rule:#cbd8e4;--spine:#9f1d20;--warn:#8a5700;--ok:#17603f;--field:#fff;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#171a20;--ink:#eceae4;--soft:#a7adb8;--rule:#353d49;--spine:#ff8a80;--warn:#f0b955;--ok:#6fd3a4;--field:#20242d}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#171a20;--ink:#eceae4;--soft:#a7adb8;--rule:#353d49;--spine:#ff8a80;--warn:#f0b955;--ok:#6fd3a4;--field:#20242d}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Mukta,system-ui,sans-serif}
+main{max-width:46rem;margin:auto;padding:1.25rem 1rem 5rem 1.5rem;border-left:6px double var(--spine);min-height:100vh}
+h1{margin:0;font-size:2rem;font-weight:800;color:var(--spine)}
+p{margin:.25rem 0}
+.soft{color:var(--soft);font-size:.9rem}
+#sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));margin:1rem 0;border-block:2px solid var(--ink)}
+#sum div{padding:.5rem 0}
+#sum b{display:block;font-size:1.35rem;font-variant-numeric:tabular-nums}
+button,input,textarea{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--soft);border-radius:4px;padding:.35rem .7rem;max-width:100%}
+button{cursor:pointer}
+button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+textarea{width:100%;min-height:5.5rem}
+:focus-visible{outline:3px solid var(--spine);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:.6rem 0}
+label{display:flex;flex-direction:column;font-size:.85rem;color:var(--soft)}
+article{border-bottom:1px solid var(--rule);padding:.8rem 0}
+.top{display:flex;justify-content:space-between;gap:1rem}
+.top strong{font-size:1.1rem;overflow-wrap:anywhere}
+.amt{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tag{font-weight:600}
+.bad{color:var(--spine)}.mid{color:var(--warn)}.good{color:var(--ok)}
+details{margin-top:1rem}summary{cursor:pointer;font-weight:600}
+#toast{position:fixed;left:0;right:0;bottom:0;background:var(--ink);color:var(--bg);text-align:center;padding:.5rem 1rem calc(.5rem + env(safe-area-inset-bottom,0px))}
+#toast:empty{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Follow-up Desk</h1>
+<p>Who should you chase today?</p>
+<p class="soft">Your data stays on this device. Download a backup every week.</p>
+<section id="sum"></section>
+<div class="row" id="tabs">
+<button data-f="act">Needs action</button><button data-f="open">All unpaid</button><button data-f="paid">Paid</button>
+</div>
+<section id="list"></section>
+
+<details><summary>Add an invoice</summary>
+<div class="row">
+<label>Customer<input id="c"></label>
+<label>Invoice number<input id="n"></label>
+<label>Amount (₹)<input id="a" inputmode="decimal"></label>
+<label>Due date<input id="d" type="date"></label>
+<button id="add">Add invoice</button>
+</div></details>
+
+<details><summary>Import many invoices</summary>
+<p class="soft">One per line: customer, invoice number, amount, due date (DD-MM-YYYY). Put quotes around values that contain commas.</p>
+<textarea id="csv" aria-label="CSV rows" placeholder='Asha Traders,INV-21,"12,500",15-12-2026'></textarea>
+<div class="row"><button id="imp">Import invoices</button></div>
+<p id="report" class="soft"></p></details>
+
+<div class="row"><button id="backup">Download backup</button><label>Restore from backup<input id="restore" type="file" accept=".json,application/json"></label></div>
+<div class="row"><button id="demo">Load sample data</button><button id="clear">Clear all</button></div>
+</main>
+<div id="toast" role="status"></div>
+
+<script>
+const KEY='followup-desk-v1';
+const $=id=>document.getElementById(id);
+const pad=n=>String(n).padStart(2,'0');
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const today=()=>iso(new Date());
+const shift=n=>{const d=new Date();d.setDate(d.getDate()+n);return iso(d)};
+const show=s=>s.split('-').reverse().join('-');
+const money=n=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:0,maximumFractionDigits:2}).format(n);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const bal=i=>Math.round((i.amount-i.paid)*100)/100;
+const make=(customer,no,amount,due,extra={})=>({id:Date.now()+'-'+Math.random().toString(36).slice(2),customer,no,amount,paid:0,due,promise:'',disputed:false,log:[],...extra});
+const sample=()=>[
+  make('Asha Traders (sample)','INV-101',48000,shift(-30),{promise:shift(-3)}),
+  make('Bharat Fasteners (sample)','INV-114',125000,shift(-12),{disputed:true}),
+  make('City Hardware (sample)','INV-120',18500,shift(-5)),
+  make('Deccan Supplies (sample)','INV-131',62000,shift(9))
+];
+
+function load(){
+  let raw=null;
+  try{raw=localStorage.getItem(KEY);const v=JSON.parse(raw);if(Array.isArray(v))return v}
+  catch(e){try{if(raw)localStorage.setItem(KEY+'-damaged',raw)}catch(x){}}
+  return [];
+}
+let items=load(),filter='act',openId=null,timer;
+
+function toast(t){$('toast').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('toast').textContent='',3500)}
+function save(msg){
+  try{localStorage.setItem(KEY,JSON.stringify(items));toast(msg)}
+  catch(e){toast('Could not save in this browser. Changes will be lost on reload.')}
+  render();
+}
+
+// Lower rank means chase sooner
+function state(i){
+  const t=today();
+  if(bal(i)<=0)return{rank:9,text:'Paid',cls:'good'};
+  if(i.disputed)return{rank:2,text:'Disputed',cls:'mid'};
+  if(i.promise&&i.promise<t)return{rank:0,text:'Broke promise of '+show(i.promise),cls:'bad'};
+  if(i.promise===t)return{rank:1,text:'Promised today',cls:'mid'};
+  if(i.promise)return{rank:5,text:'Promised for '+show(i.promise),cls:'good'};
+  if(i.due<t)return{rank:3,text:Math.round((Date.parse(t)-Date.parse(i.due))/864e5)+' days overdue',cls:'bad'};
+  return{rank:4,text:'Not yet overdue',cls:'soft'};
+}
+
+function message(i){
+  const base='Hello '+i.customer+', ';
+  if(i.disputed)return base+'we would like to resolve your concern about invoice '+i.no+'. Could you share the details?';
+  const late=i.promise&&i.promise<today()?' You had mentioned payment by '+show(i.promise)+'.':'';
+  return base+money(bal(i))+' is pending on invoice '+i.no+', due date '+show(i.due)+'.'+late+' Could you confirm the payment date? Thank you.';
+}
+
+function panel(i){
+  const history=i.log.map(l=>'<p class="soft">'+show(l.on)+': '+esc(l.text)+'</p>').join('');
+  const paid=bal(i)<=0;
+  return (paid?'':`
+  <div class="row"><label>What did they say?<input data-k="note"></label>
+  <label>New promise date<input data-k="promise" type="date" min="${today()}"></label>
+  <button data-a="log">Save follow-up</button></div>
+  <div class="row"><label>Amount received (₹)<input data-k="pay" inputmode="decimal"></label>
+  <button data-a="pay">Record payment</button>
+  <button data-a="dispute">${i.disputed?'Resolve dispute':'Mark disputed'}</button></div>
+  <textarea aria-label="Message draft">${esc(message(i))}</textarea>
+  <div class="row"><button data-a="copy">Copy message</button><button data-a="wa">Open in WhatsApp</button></div>`)
+  +history+'<div class="row"><button data-a="del">Delete invoice</button></div>';
+}
+
+function render(){
+  const open=items.filter(i=>bal(i)>0),t=today();
+  const total=a=>money(a.reduce((s,i)=>s+bal(i),0));
+  $('sum').innerHTML=[['Unpaid',total(open)],['Past due date',total(open.filter(i=>i.due<t))],
+    ['Broken promises',open.filter(i=>state(i).rank===0).length],['Disputed',total(open.filter(i=>i.disputed))]]
+    .map(([k,v])=>'<div><span class="soft">'+k+'</span><b>'+v+'</b></div>').join('');
+  document.querySelectorAll('[data-f]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.f===filter));
+  const list=items.filter(i=>filter==='paid'?bal(i)<=0:filter==='open'?bal(i)>0:state(i).rank<=3)
+    .sort((x,y)=>state(x).rank-state(y).rank||bal(y)-bal(x));
+  $('list').innerHTML=list.map(i=>{const s=state(i);return `<article data-id="${esc(i.id)}">
+    <div class="top"><strong>${esc(i.customer)}</strong><span class="amt">${money(bal(i)>0?bal(i):i.amount)}</span></div>
+    <p><span class="tag ${s.cls}">${s.text}</span></p>
+    <p class="soft">Invoice ${esc(i.no)}, due ${show(i.due)}</p>
+    <button data-a="toggle" aria-expanded="${openId===i.id}">${openId===i.id?'Close':'Follow up'}</button>
+    ${openId===i.id?panel(i):''}</article>`}).join('')||'<p>Nothing here. Add or import an invoice below.</p>';
+}
+
+// Buttons that destroy data need a second tap
+function sure(b){
+  if(b.dataset.sure)return true;
+  const label=b.textContent;b.dataset.sure=1;b.textContent='Tap again to confirm';
+  setTimeout(()=>{delete b.dataset.sure;b.textContent=label},3000);
+  return false;
+}
+
+$('list').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const box=b.closest('article'),i=items.find(x=>x.id===box.dataset.id),a=b.dataset.a;
+  const val=k=>box.querySelector('[data-k="'+k+'"]').value.trim();
+  const note=text=>i.log.push({on:today(),text});
+  if(a==='toggle'){openId=openId===i.id?null:i.id;render()}
+  if(a==='log'){
+    const n=val('note'),p=val('promise');
+    if(!n&&!p)return toast('Write a note or choose a promise date.');
+    if(p&&p<today())return toast('A new promise date cannot be in the past.');
+    if(p)i.promise=p;
+    note((n||'Follow-up')+(p?' (promised '+show(p)+')':''));save('Follow-up saved');
+  }
+  if(a==='pay'){
+    const x=parseAmount(val('pay'));
+    if(!x||x>bal(i))return toast('Enter an amount up to '+money(bal(i))+'.');
+    i.paid+=x;note('Received '+money(x));save('Payment recorded');
+  }
+  if(a==='dispute'){i.disputed=!i.disputed;note(i.disputed?'Marked disputed':'Dispute resolved');save('Dispute status saved')}
+  if(a==='copy'){
+    const m=box.querySelector('textarea');m.select();
+    const manual=()=>toast('Text selected. Copy it manually.');
+    navigator.clipboard?navigator.clipboard.writeText(m.value).then(()=>toast('Message copied'),manual):manual();
+  }
+  if(a==='wa')window.open('https://wa.me/?text='+encodeURIComponent(box.querySelector('textarea').value),'_blank','noopener');
+  if(a==='del'&&sure(b)){items=items.filter(x=>x!==i);save('Invoice deleted')}
+};
+
+function parseAmount(s){
+  s=String(s).replace(/[₹,\s]/g,'');
+  return /^\d+(\.\d{1,2})?$/.test(s)?Number(s):0;
+}
+function parseDate(s){
+  let m=s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/),y,mo,d;
+  if(m)[,d,mo,y]=m;
+  else if(m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))[,y,mo,d]=m;
+  else return'';
+  const x=new Date(y,mo-1,d);
+  return x.getMonth()===mo-1&&x.getDate()===Number(d)?iso(x):'';
+}
+function cells(line){
+  const out=[''];let q=false;
+  for(let k=0;k<line.length;k++){
+    const ch=line[k];
+    if(ch==='"'){if(q&&line[k+1]==='"'){out[out.length-1]+='"';k++}else q=!q}
+    else if(ch===','&&!q)out.push('');
+    else out[out.length-1]+=ch;
+  }
+  return out.map(s=>s.trim());
+}
+// Returns true if the invoice was added
+function addInvoice(c,n,a,d){
+  const amount=parseAmount(a),due=parseDate(d);
+  if(!c||!n||!amount||!due)return false;
+  if(items.some(i=>i.customer.toLowerCase()===c.toLowerCase()&&i.no===n))return false;
+  items.push(make(c,n,amount,due));return true;
+}
+
+$('add').onclick=()=>{
+  const f=['c','n','a','d'].map(id=>$(id).value.trim());
+  if(!addInvoice(...f))return toast('Fill all four fields. The invoice must not already exist.');
+  ['c','n','a','d'].forEach(id=>$(id).value='');save('Invoice added');
+};
+$('imp').onclick=()=>{
+  let added=0;const bad=[];
+  $('csv').value.split(/\r?\n/).forEach((line,k)=>{
+    if(!line.trim()||(k===0&&/^customer\s*,/i.test(line)))return;
+    addInvoice(...cells(line).concat('','','','').slice(0,4))?added++:bad.push(k+1);
+  });
+  $('report').textContent='Added '+added+'.'+(bad.length?' Skipped lines (invalid or duplicate): '+bad.join(', '):'');
+  save('Import finished');
+};
+$('tabs').onclick=e=>{if(e.target.dataset.f){filter=e.target.dataset.f;render()}};
+$('demo').onclick=e=>{if(sure(e.target)){items=sample();save('Sample data loaded')}};
+$('clear').onclick=e=>{if(sure(e.target)){items=[];save('All invoices cleared')}};
+const isDate=s=>/^\d{4}-\d\d-\d\d$/.test(s);
+const valid=i=>i&&typeof i.id==='string'&&typeof i.customer==='string'&&typeof i.no==='string'
+  &&Number.isFinite(i.amount)&&Number.isFinite(i.paid)&&isDate(i.due)&&(i.promise===''||isDate(i.promise))
+  &&Array.isArray(i.log)&&i.log.every(l=>l&&isDate(l.on)&&typeof l.text==='string');
+$('backup').onclick=()=>{
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'}));
+  link.download='followup-backup-'+today()+'.json';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+$('restore').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    const data=JSON.parse(await file.text());
+    if(!Array.isArray(data)||!data.every(valid))throw 0;
+    if(!items.length||confirm('Replace the invoices on this device with this backup?')){items=data;save('Backup restored')}
+  }catch(x){toast('That file is not a Follow-up Desk backup.')}
+  e.target.value='';
+};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+render();
+</script>
+</body>
+</html>
